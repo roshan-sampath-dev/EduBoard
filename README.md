@@ -6,7 +6,6 @@ EduBoard is a browser-based teaching whiteboard with an optional Windows desktop
 
 - Node.js 20 or newer
 - npm
-- Windows 10/11 for the desktop packaging command
 
 ## Install
 
@@ -22,14 +21,6 @@ npm run dev
 
 Open the local URL printed by Vite (normally http://localhost:5173).
 
-## Run as a desktop application
-
-```bash
-npm run desktop:dev
-```
-
-This starts Vite and opens the Electron desktop window.
-
 ## Build
 
 ```bash
@@ -38,13 +29,12 @@ npm run build
 
 Web output is created in `dist/`.
 
-To package a Windows installer:
+## Desktop status
 
-```bash
-npm run desktop:build
-```
-
-The installer is generated in `dist/` or the Electron Builder output directory shown in the terminal.
+An Electron main-process file is present, but Electron and a packaging toolchain
+are not configured as project dependencies. There are no supported desktop
+development or installer scripts yet. Use the browser version until desktop
+packaging is configured.
 
 ## Implemented features
 
@@ -74,3 +64,11 @@ The installer is generated in `dist/` or the Electron Builder output directory s
 - The canvas remains locally stored without requiring an internet connection.
 - Tool preferences and background-color favorites are stored separately from the active document; page backgrounds are saved with each document.
 - Google Fonts are used when internet access is available; the system falls back to local sans-serif fonts.
+
+## Tests
+
+Run the unit tests with:
+
+```bash
+npm test
+```

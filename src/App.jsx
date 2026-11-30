@@ -1,26 +1,56 @@
-import React, { useCallback, useEffect, useRef, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { drawBackground } from "./engine/backgroundEngine.js";
+import { drawObject } from "./engine/drawingEngine.js";
+import {
+  cloneForPaste,
+  cloneObject,
+  copyObjects,
+  pasteObjects,
+} from "./engine/clipboardEngine.js";
+import {
+  hitObject,
+  moveObject,
+  objectBounds,
+  resizeObjects,
+} from "./utils/geometry.js";
+import {
+  selectObjectsInLasso,
+  selectObjectsInRectangle,
+} from "./engine/selectionEngine.js";
+import { screenToBoardPoint, zoomAtPoint } from "./engine/viewportEngine.js";
+import {
+  DEFAULT_APPEARANCE,
+  normalizeDocument,
+  serializeDocument,
+} from "./utils/documentUtils.js";
+import { hexFromRgb, rgbFromHex } from "./utils/colorUtils.js";
+import {
+  getToolConfigKey,
+  PEN_PRESETS,
+  SHAPE_TOOLS,
+  TOOL_DEFAULTS,
+} from "./utils/toolSettings.js";
+import { useAutosave } from "./hooks/useAutosave.js";
+import { useHistory } from "./hooks/useHistory.js";
+import { useToolSettings } from "./hooks/useToolSettings.js";
+import TopToolbar from "./components/Toolbar/TopToolbar.jsx";
+import PageNavigation from "./components/Pages/PageNavigation.jsx";
 import {
   ArrowRight,
   Image as ImageIcon,
   ChevronDown,
-  ChevronLeft,
-  ChevronRight,
   Circle,
   Copy,
   Download,
   Eraser,
-  GraduationCap,
   Hand,
   Layers,
-  Maximize,
   Minus,
-  Moon,
   MousePointer2,
   Plus,
   Redo2,
   Scissors,
   Square,
-  Sun,
   Trash2,
   Triangle,
   Type,
@@ -75,103 +105,6 @@ const PATTERNS = [
   ["Math coordinates", "coordinates"],
   ["Isometric", "isometric"],
 ];
-const TOOL_DEFAULTS = {
-  pen: {
-    color: "#172554",
-    width: 4,
-    opacity: 1,
-    pressure: true,
-    smoothing: 0.45,
-  },
-  finePen: {
-    color: "#172554",
-    width: 2,
-    opacity: 1,
-    pressure: true,
-    smoothing: 0.35,
-  },
-  pencil: {
-    color: "#334155",
-    width: 3,
-    opacity: 0.72,
-    pressure: true,
-    smoothing: 0.2,
-  },
-  marker: {
-    color: "#172554",
-    width: 16,
-    opacity: 0.88,
-    pressure: false,
-    smoothing: 0.25,
-  },
-  highlighter: {
-    color: "#facc15",
-    width: 16,
-    opacity: 0.32,
-    pressure: false,
-    smoothing: 0.2,
-  },
-  calligraphy: {
-    color: "#172554",
-    width: 8,
-    opacity: 1,
-    pressure: true,
-    smoothing: 0.35,
-  },
-  eraser: {
-    color: "#ffffff",
-    width: 18,
-    opacity: 1,
-    pressure: false,
-    smoothing: 0,
-  },
-  custom: {
-    color: "#172554",
-    width: 4,
-    opacity: 1,
-    pressure: true,
-    smoothing: 0.45,
-    roundCap: true,
-    roundJoin: true,
-  },
-  shapes: {
-    color: "#172554",
-    fillColor: "#ffffff",
-    fillEnabled: false,
-    width: 3,
-    opacity: 1,
-  },
-};
-const PEN_PRESETS = [
-  ["Fine", "finePen"],
-  ["Normal", "pen"],
-  ["Pencil", "pencil"],
-  ["Marker", "marker"],
-  ["Highlighter", "highlighter"],
-  ["Calligraphy", "calligraphy"],
-  ["Custom", "custom"],
-];
-const SHAPE_TOOLS = [
-  "rectangle",
-  "roundedRectangle",
-  "circle",
-  "ellipse",
-  "triangle",
-  "diamond",
-  "polygon",
-  "star",
-  "line",
-  "arrow",
-];
-const imageCache = new Map();
-const DEFAULT_APPEARANCE = {
-  color: "#ffffff",
-  pattern: "plain",
-  patternColor: "#94a3b8",
-  patternOpacity: 0.42,
-  spacing: 24,
-  lineWidth: 1,
-};
 const EMPTY_PAGE = () => ({
   id: crypto.randomUUID?.() || String(Date.now()),
   title: "Untitled lesson",
@@ -179,427 +112,9 @@ const EMPTY_PAGE = () => ({
   objects: [],
 });
 
-function midpoint(a, b) {
-  return { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 };
-}
 function uid() {
   return crypto.randomUUID?.() || `${Date.now()}-${Math.random()}`;
 }
-function toolConfigKey(tool) {
-  if (["rectangle", "roundedRectangle", "circle", "ellipse", "triangle", "diamond", "polygon", "star", "line", "arrow"].includes(tool)) return "shapes";
-  return TOOL_DEFAULTS[tool] ? tool : "pen";
-}
-function rgbFromHex(hex) {
-  const match = /^#?([a-f\d]{2})([a-f\d]{2})([a-f\d]{2})$/i.exec(hex);
-  return match
-    ? match.slice(1).map((value) => parseInt(value, 16))
-    : [255, 255, 255];
-}
-
-function drawBackground(ctx, appearance, width, height, zoom, pan) {
-  const settings = { ...DEFAULT_APPEARANCE, ...appearance };
-  const left = -pan.x / zoom,
-    top = -pan.y / zoom,
-    right = (width - pan.x) / zoom,
-    bottom = (height - pan.y) / zoom;
-  ctx.save();
-  ctx.fillStyle = settings.color;
-  ctx.fillRect(left, top, right - left, bottom - top);
-  const spacing = Math.max(6, Number(settings.spacing) || 24);
-  const renderSpacing = Math.max(spacing, 8 / zoom);
-  const pattern = settings.pattern;
-  if (pattern === "plain") {
-    ctx.restore();
-    return;
-  }
-  ctx.globalAlpha = Math.max(
-    0,
-    Math.min(1, Number(settings.patternOpacity) || 0),
-  );
-  ctx.strokeStyle = settings.patternColor;
-  ctx.fillStyle = settings.patternColor;
-  ctx.lineWidth = Math.max(0.2, Number(settings.lineWidth) || 1) / zoom;
-  const xStart = Math.floor(left / renderSpacing) * renderSpacing;
-  const yStart = Math.floor(top / renderSpacing) * renderSpacing;
-  const drawGrid = (step, heavyEvery = 0) => {
-    for (let x = xStart; x <= right; x += step) {
-      const major = heavyEvery && Math.round(x / step) % heavyEvery === 0;
-      ctx.lineWidth =
-        (major ? Math.max(1, settings.lineWidth * 1.6) : settings.lineWidth) /
-        zoom;
-      ctx.beginPath();
-      ctx.moveTo(x, top);
-      ctx.lineTo(x, bottom);
-      ctx.stroke();
-    }
-    for (let y = yStart; y <= bottom; y += step) {
-      const major = heavyEvery && Math.round(y / step) % heavyEvery === 0;
-      ctx.lineWidth =
-        (major ? Math.max(1, settings.lineWidth * 1.6) : settings.lineWidth) /
-        zoom;
-      ctx.beginPath();
-      ctx.moveTo(left, y);
-      ctx.lineTo(right, y);
-      ctx.stroke();
-    }
-  };
-  if (
-    ["grid", "small-grid", "graph", "engineering", "coordinates"].includes(
-      pattern,
-    )
-  ) {
-    const step =
-      pattern === "small-grid" ? Math.max(6, renderSpacing / 2) : renderSpacing;
-    drawGrid(step, pattern === "graph" ? 5 : pattern === "engineering" ? 4 : 0);
-    if (pattern === "engineering") drawGrid(step / 4, 0);
-  } else if (pattern === "dots") {
-    const radius = Math.max(0.6, settings.lineWidth * 1.2) / zoom;
-    for (let x = xStart; x <= right; x += spacing)
-      for (let y = yStart; y <= bottom; y += spacing) {
-        ctx.beginPath();
-        ctx.arc(x, y, radius, 0, Math.PI * 2);
-        ctx.fill();
-      }
-  } else if (pattern === "ruled" || pattern === "wide-ruled") {
-    const gap = renderSpacing * (pattern === "wide-ruled" ? 1.7 : 1);
-    for (let y = Math.floor(top / gap) * gap; y <= bottom; y += gap) {
-      ctx.beginPath();
-      ctx.moveTo(left, y);
-      ctx.lineTo(right, y);
-      ctx.stroke();
-    }
-  } else if (pattern === "isometric") {
-    const step = renderSpacing,
-      diagonal = step * Math.sqrt(3);
-    for (
-      let x = xStart - (bottom - top);
-      x < right + (bottom - top);
-      x += step
-    ) {
-      ctx.beginPath();
-      ctx.moveTo(x, top);
-      ctx.lineTo(x + (bottom - top) / Math.sqrt(3), bottom);
-      ctx.stroke();
-      ctx.beginPath();
-      ctx.moveTo(x, top);
-      ctx.lineTo(x - (bottom - top) / Math.sqrt(3), bottom);
-      ctx.stroke();
-    }
-    for (let y = yStart; y <= bottom; y += diagonal) {
-      ctx.beginPath();
-      ctx.moveTo(left, y);
-      ctx.lineTo(right, y);
-      ctx.stroke();
-    }
-  }
-  if (pattern === "coordinates") {
-    ctx.globalAlpha = Math.min(1, settings.patternOpacity * 1.8);
-    ctx.lineWidth = Math.max(1.5, settings.lineWidth * 2) / zoom;
-    ctx.beginPath();
-    ctx.moveTo(0, top);
-    ctx.lineTo(0, bottom);
-    ctx.moveTo(left, 0);
-    ctx.lineTo(right, 0);
-    ctx.stroke();
-  }
-  ctx.restore();
-}
-
-function objectBounds(object) {
-  if (object.kind === "stroke") {
-    if (!object.points.length) return { x: 0, y: 0, width: 0, height: 0 };
-    let minX = Infinity,
-      minY = Infinity,
-      maxX = -Infinity,
-      maxY = -Infinity;
-    object.points.forEach((p) => {
-      minX = Math.min(minX, p.x);
-      minY = Math.min(minY, p.y);
-      maxX = Math.max(maxX, p.x);
-      maxY = Math.max(maxY, p.y);
-    });
-    return {
-      x: minX - object.width / 2,
-      y: minY - object.width / 2,
-      width: maxX - minX + object.width,
-      height: maxY - minY + object.width,
-    };
-  }
-  if (object.kind === "text")
-    return {
-      x: object.x,
-      y: object.y - 22,
-      width: object.width || 180,
-      height: object.height || 28,
-    };
-  if (object.kind === "image")
-    return {
-      x: object.x,
-      y: object.y,
-      width: object.width,
-      height: object.height,
-    };
-  if (object.kind === "line" || object.kind === "arrow") {
-    return {
-      x: Math.min(object.x1, object.x2) - object.width,
-      y: Math.min(object.y1, object.y2) - object.width,
-      width: Math.abs(object.x2 - object.x1) + object.width * 2,
-      height: Math.abs(object.y2 - object.y1) + object.width * 2,
-    };
-  }
-  return {
-    x: Math.min(object.x1, object.x2),
-    y: Math.min(object.y1, object.y2),
-    width: Math.abs(object.x2 - object.x1),
-    height: Math.abs(object.y2 - object.y1),
-  };
-}
-
-function cloneObject(object) {
-  return JSON.parse(JSON.stringify(object));
-}
-function cloneForPaste(object, dx = 24, dy = 24) {
-  const copy = cloneObject(object);
-  copy.id = uid();
-  if (copy.kind === "stroke")
-    copy.points = copy.points.map((p) => ({ ...p, x: p.x + dx, y: p.y + dy }));
-  else if (copy.kind === "text") {
-    copy.x += dx;
-    copy.y += dy;
-  } else if (copy.kind === "image") {
-    copy.x += dx;
-    copy.y += dy;
-  } else {
-    copy.x1 += dx;
-    copy.x2 += dx;
-    copy.y1 += dy;
-    copy.y2 += dy;
-  }
-  return copy;
-}
-
-function distanceToSegment(px, py, ax, ay, bx, by) {
-  const dx = bx - ax,
-    dy = by - ay,
-    length = dx * dx + dy * dy;
-  if (!length) return Math.hypot(px - ax, py - ay);
-  const t = Math.max(
-    0,
-    Math.min(1, ((px - ax) * dx + (py - ay) * dy) / length),
-  );
-  return Math.hypot(px - (ax + t * dx), py - (ay + t * dy));
-}
-
-function hitObject(object, point) {
-  const b = objectBounds(object);
-  if (object.kind === "stroke") {
-    if (object.points.length === 1)
-      return (
-        Math.hypot(
-          point.x - object.points[0].x,
-          point.y - object.points[0].y,
-        ) <=
-        object.width / 2 + 7
-      );
-    for (let i = 1; i < object.points.length; i++)
-      if (
-        distanceToSegment(
-          point.x,
-          point.y,
-          object.points[i - 1].x,
-          object.points[i - 1].y,
-          object.points[i].x,
-          object.points[i].y,
-        ) <=
-        object.width / 2 + 7
-      )
-        return true;
-    return false;
-  }
-  if (object.kind === "line" || object.kind === "arrow")
-    return (
-      distanceToSegment(
-        point.x,
-        point.y,
-        object.x1,
-        object.y1,
-        object.x2,
-        object.y2,
-      ) <=
-      object.width / 2 + 7
-    );
-  if (object.kind === "text")
-    return (
-      point.x >= b.x &&
-      point.x <= b.x + b.width &&
-      point.y >= b.y &&
-      point.y <= b.y + b.height
-    );
-  return (
-    point.x >= b.x - 7 &&
-    point.x <= b.x + b.width + 7 &&
-    point.y >= b.y - 7 &&
-    point.y <= b.y + b.height + 7
-  );
-}
-
-function drawSmoothStroke(ctx, stroke) {
-  const points = stroke.points;
-  if (!points?.length) return;
-  ctx.save();
-  ctx.globalAlpha = stroke.opacity ?? 1;
-  ctx.globalCompositeOperation =
-    stroke.tool === "eraser" ? "destination-out" : "source-over";
-  ctx.strokeStyle = stroke.color;
-  ctx.fillStyle = stroke.color;
-  ctx.lineWidth = stroke.width;
-  ctx.lineCap = stroke.roundCap === false ? "butt" : "round";
-  ctx.lineJoin = stroke.roundJoin === false ? "miter" : "round";
-  if (points.length === 1) {
-    ctx.beginPath();
-    ctx.arc(points[0].x, points[0].y, stroke.width / 2, 0, Math.PI * 2);
-    ctx.fill();
-  } else if (stroke.pressureSensitive) {
-    for (let i = 1; i < points.length; i++) {
-      const prev = points[i - 1],
-        point = points[i];
-      ctx.lineWidth =
-        stroke.width *
-        (0.55 + (((prev.pressure || 0.5) + (point.pressure || 0.5)) / 2) * 0.9);
-      ctx.beginPath();
-      ctx.moveTo(prev.x, prev.y);
-      const mid = midpoint(prev, point);
-      const smoothing = Math.max(0, Math.min(1, stroke.smoothing ?? 0.45));
-      const control = {
-        x: mid.x + (point.x - mid.x) * smoothing,
-        y: mid.y + (point.y - mid.y) * smoothing,
-      };
-      ctx.quadraticCurveTo(control.x, control.y, point.x, point.y);
-      ctx.stroke();
-    }
-  } else {
-    ctx.beginPath();
-    ctx.moveTo(points[0].x, points[0].y);
-    const smoothing = Math.max(0, Math.min(1, stroke.smoothing ?? 0.45));
-    for (let i = 1; i < points.length - 1; i++) {
-      const current = points[i],
-        mid = midpoint(current, points[i + 1]),
-        control = {
-          x: mid.x + (current.x - mid.x) * smoothing,
-          y: mid.y + (current.y - mid.y) * smoothing,
-        };
-      ctx.quadraticCurveTo(control.x, control.y, mid.x, mid.y);
-    }
-    ctx.lineTo(points.at(-1).x, points.at(-1).y);
-    ctx.stroke();
-  }
-  ctx.restore();
-}
-
-function drawObject(ctx, object) {
-  if (object.kind === "stroke") return drawSmoothStroke(ctx, object);
-  ctx.save();
-  ctx.globalAlpha = object.opacity ?? 1;
-  ctx.strokeStyle = object.color;
-  ctx.fillStyle = object.color;
-  ctx.lineWidth = object.width;
-  ctx.lineCap = "round";
-  ctx.lineJoin = "round";
-  if (object.kind === "text") {
-    ctx.font = `700 ${object.fontSize || 22}px DM Sans, sans-serif`;
-    ctx.fillText(object.text, object.x, object.y);
-    ctx.restore();
-    return;
-  }
-  if (object.kind === "image") {
-    let image = imageCache.get(object.src);
-    if (!image) {
-      image = new Image();
-      image.onload = () => window.dispatchEvent(new Event("eduboard-image-loaded"));
-      image.src = object.src;
-      imageCache.set(object.src, image);
-    }
-    if (image.complete && image.naturalWidth)
-      ctx.drawImage(image, object.x, object.y, object.width, object.height);
-    ctx.restore();
-    return;
-  }
-  ctx.beginPath();
-  const left = Math.min(object.x1, object.x2);
-  const top = Math.min(object.y1, object.y2);
-  const shapeWidth = Math.abs(object.x2 - object.x1);
-  const shapeHeight = Math.abs(object.y2 - object.y1);
-  if (object.kind === "rectangle") ctx.rect(object.x1, object.y1, object.x2 - object.x1, object.y2 - object.y1);
-  else if (object.kind === "roundedRectangle") {
-    const radius = Math.min(18, shapeWidth / 4, shapeHeight / 4);
-    ctx.roundRect(left, top, shapeWidth, shapeHeight, radius);
-  } else if (object.kind === "circle" || object.kind === "ellipse") {
-    const centerX = (object.x1 + object.x2) / 2;
-    const centerY = (object.y1 + object.y2) / 2;
-    const radius = Math.min(shapeWidth, shapeHeight) / 2;
-    const rx = object.kind === "circle" ? radius : shapeWidth / 2;
-    const ry = object.kind === "circle" ? radius : shapeHeight / 2;
-    ctx.ellipse(
-      centerX,
-      centerY,
-      rx,
-      ry,
-      0,
-      0,
-      Math.PI * 2,
-    );
-  } else if (object.kind === "diamond") {
-    ctx.moveTo(left + shapeWidth / 2, top);
-    ctx.lineTo(left + shapeWidth, top + shapeHeight / 2);
-    ctx.lineTo(left + shapeWidth / 2, top + shapeHeight);
-    ctx.lineTo(left, top + shapeHeight / 2);
-    ctx.closePath();
-  } else if (object.kind === "polygon" || object.kind === "star") {
-    const sides = object.kind === "star" ? 10 : 6;
-    const centerX = left + shapeWidth / 2;
-    const centerY = top + shapeHeight / 2;
-    const outerRadius = Math.min(shapeWidth, shapeHeight) / 2;
-    for (let i = 0; i < sides; i++) {
-      const radius = object.kind === "star" && i % 2 ? outerRadius * 0.45 : outerRadius;
-      const angle = (i * Math.PI * 2) / sides - Math.PI / 2;
-      const x = centerX + Math.cos(angle) * radius;
-      const y = centerY + Math.sin(angle) * radius;
-      if (i === 0) ctx.moveTo(x, y);
-      else ctx.lineTo(x, y);
-    }
-    ctx.closePath();
-  } else if (object.kind === "line" || object.kind === "arrow") {
-    ctx.moveTo(object.x1, object.y1);
-    ctx.lineTo(object.x2, object.y2);
-    if (object.kind === "arrow") {
-      const angle = Math.atan2(object.y2 - object.y1, object.x2 - object.x1),
-        head = 12 + object.width;
-      ctx.moveTo(object.x2, object.y2);
-      ctx.lineTo(
-        object.x2 - Math.cos(angle - Math.PI / 6) * head,
-        object.y2 - Math.sin(angle - Math.PI / 6) * head,
-      );
-      ctx.moveTo(object.x2, object.y2);
-      ctx.lineTo(
-        object.x2 - Math.cos(angle + Math.PI / 6) * head,
-        object.y2 - Math.sin(angle + Math.PI / 6) * head,
-      );
-    }
-  } else if (object.kind === "triangle") {
-    const cx = (object.x1 + object.x2) / 2;
-    ctx.moveTo(cx, object.y1);
-    ctx.lineTo(object.x2, object.y2);
-    ctx.lineTo(object.x1, object.y2);
-    ctx.closePath();
-  }
-  if (object.fillEnabled && object.fillColor) {
-    ctx.fillStyle = object.fillColor;
-    ctx.fill();
-  }
-  ctx.stroke();
-  ctx.restore();
-}
-
 export default function App() {
   const canvasRef = useRef(null),
     wrapRef = useRef(null),
@@ -613,17 +128,9 @@ export default function App() {
   const [pages, setPages] = useState(() => {
     try {
       const raw = localStorage.getItem(STORAGE_KEY);
-      const doc = raw && JSON.parse(raw);
+      const doc = raw && normalizeDocument(JSON.parse(raw));
       if (doc?.pages?.length)
-        return doc.pages.map((p) => ({
-          ...p,
-          appearance: {
-            ...DEFAULT_APPEARANCE,
-            ...(p.appearance || {}),
-            ...(p.background === "dark" ? { color: "#111827" } : {}),
-            ...(p.background === "grid" ? { pattern: "grid" } : {}),
-          },
-        }));
+        return doc.pages;
     } catch (error) {
       console.warn("Could not restore the board:", error);
     }
@@ -631,33 +138,28 @@ export default function App() {
   });
   const [pageIndex, setPageIndex] = useState(0),
     [selected, setSelected] = useState([]),
-    [tool, setTool] = useState("pen"),
-    [penPreset, setPenPreset] = useState("pen"),
-    [color, setColor] = useState("#172554"),
-    [width, setWidth] = useState(4),
-    [opacity, setOpacity] = useState(1),
     [eraserMode, setEraserMode] = useState("stroke"),
     [theme, setTheme] = useState("light"),
     [zoom, setZoom] = useState(1),
     [pan, setPan] = useState({ x: 0, y: 0 }),
-    [saved, setSaved] = useState(true),
     [showSettings, setShowSettings] = useState(true),
-    [past, setPast] = useState([]),
-    [future, setFuture] = useState([]),
     [laser, setLaser] = useState(null),
     [showShortcuts, setShowShortcuts] = useState(false),
     [contextMenu, setContextMenu] = useState(null);
   const [documentTitle, setDocumentTitle] = useState("Untitled lesson");
-  const [toolConfigs, setToolConfigs] = useState(() => {
-    try {
-      return {
-        ...TOOL_DEFAULTS,
-        ...JSON.parse(localStorage.getItem("eduboard-tool-configs") || "{}"),
-      };
-    } catch {
-      return TOOL_DEFAULTS;
-    }
-  });
+  const toolSettings = useToolSettings();
+  const {
+    tool, penPreset, toolConfigs, color, width, opacity,
+    activeToolConfig, selectTool, selectPenPreset, updateToolConfig,
+  } = toolSettings;
+  const history = useHistory();
+  const {
+    past,
+    future,
+    record: recordHistory,
+    undo: undoHistory,
+    redo: redoHistory,
+  } = history;
   const [favorites, setFavorites] = useState(() => {
     try {
       const value = JSON.parse(localStorage.getItem(FAVORITES_KEY) || "[]");
@@ -673,36 +175,20 @@ export default function App() {
   const page = pages[pageIndex] || pages[0];
   const appearance = { ...DEFAULT_APPEARANCE, ...(page?.appearance || {}) };
   const backgroundRgb = rgbFromHex(appearance.color);
-  const activeConfigKey = tool === "pen" ? penPreset : toolConfigKey(tool);
-  const activeToolConfig =
-    toolConfigs[activeConfigKey] || TOOL_DEFAULTS[activeConfigKey] || TOOL_DEFAULTS.pen;
-
-  const selectTool = (nextTool) => {
-    setTool(nextTool);
-    const configKey = nextTool === "pen" ? penPreset : toolConfigKey(nextTool);
-    const config = toolConfigs[configKey] || TOOL_DEFAULTS[configKey] || TOOL_DEFAULTS.pen;
-    setColor(config.color);
-    setWidth(config.width);
-    setOpacity(config.opacity);
-  };
-  const selectPenPreset = (preset) => {
-    setPenPreset(preset);
-    setTool("pen");
-    const config = toolConfigs[preset] || TOOL_DEFAULTS[preset];
-    setColor(config.color);
-    setWidth(config.width);
-    setOpacity(config.opacity);
-  };
-  const updateToolConfig = (patch) => {
-    const key = activeConfigKey;
-    setToolConfigs((current) => ({
-      ...current,
-      [key]: { ...current[key], ...patch },
-    }));
-    if (patch.color !== undefined) setColor(patch.color);
-    if (patch.width !== undefined) setWidth(patch.width);
-    if (patch.opacity !== undefined) setOpacity(patch.opacity);
-  };
+  const autosaveDocument = useMemo(
+    () => ({
+      version: 2,
+      title: documentTitle,
+      pages: pages.map((p) => ({
+        ...p,
+        appearance: { ...DEFAULT_APPEARANCE, ...p.appearance },
+      })),
+      theme,
+      zoom,
+    }),
+    [documentTitle, pages, theme, zoom],
+  );
+  const saved = useAutosave(STORAGE_KEY, autosaveDocument);
   const importImage = (event) => {
     const file = event.target.files?.[0];
     event.target.value = "";
@@ -749,17 +235,18 @@ export default function App() {
     [pageIndex, appearance.color],
   );
 
-  const commitPages = useCallback((nextOrFn, recordHistory = true) => {
-    const current = pagesRef.current;
-    const next = typeof nextOrFn === "function" ? nextOrFn(current) : nextOrFn;
-    if (next === current) return;
-    pagesRef.current = next;
-    if (recordHistory) {
-      setPast((p) => [...p.slice(-49), current]);
-      setFuture([]);
-    }
-    setPages(next);
-  }, []);
+  const commitPages = useCallback(
+    (nextOrFn, shouldRecordHistory = true) => {
+      const current = pagesRef.current;
+      const next =
+        typeof nextOrFn === "function" ? nextOrFn(current) : nextOrFn;
+      if (next === current) return;
+      pagesRef.current = next;
+      if (shouldRecordHistory) recordHistory(current);
+      setPages(next);
+    },
+    [recordHistory],
+  );
   const updatePageObjects = useCallback(
     (updater, recordHistory = true) => {
       commitPages(
@@ -782,23 +269,19 @@ export default function App() {
   );
 
   const undo = useCallback(() => {
-    if (!past.length) return;
-    const previous = past[past.length - 1];
-    setPast((p) => p.slice(0, -1));
-    setFuture((f) => [pagesRef.current, ...f]);
+    const previous = undoHistory(pagesRef.current);
+    if (!previous) return;
     pagesRef.current = previous;
     setPages(previous);
     setSelected([]);
-  }, [past]);
+  }, [undoHistory]);
   const redo = useCallback(() => {
-    if (!future.length) return;
-    const next = future[0];
-    setFuture((f) => f.slice(1));
-    setPast((p) => [...p, pagesRef.current]);
+    const next = redoHistory(pagesRef.current);
+    if (!next) return;
     pagesRef.current = next;
     setPages(next);
     setSelected([]);
-  }, [future]);
+  }, [redoHistory]);
 
   const renderCanvas = useCallback(() => {
     const canvas = canvasRef.current,
@@ -907,51 +390,15 @@ export default function App() {
   }, []);
   useEffect(() => {
     try {
-      localStorage.setItem(
-        "eduboard-tool-configs",
-        JSON.stringify(toolConfigs),
-      );
-    } catch (error) {
-      console.warn("Could not save tool preferences:", error);
-    }
-  }, [toolConfigs]);
-  useEffect(() => {
-    try {
       localStorage.setItem(FAVORITES_KEY, JSON.stringify(favorites));
     } catch (error) {
       console.warn("Could not save background favorites:", error);
     }
   }, [favorites]);
-  useEffect(() => {
-    setSaved(false);
-    const timer = setTimeout(() => {
-      try {
-        localStorage.setItem(
-          STORAGE_KEY,
-          JSON.stringify({
-            version: 2,
-            title: documentTitle,
-            pages: pages.map((p) => ({
-              ...p,
-              appearance: { ...DEFAULT_APPEARANCE, ...p.appearance },
-            })),
-            theme,
-            zoom,
-          }),
-        );
-        setSaved(true);
-      } catch (e) {
-        console.warn("Autosave failed:", e);
-      }
-    }, 350);
-    return () => clearTimeout(timer);
-  }, [pages, theme, zoom, documentTitle]);
-
   const pointFromEvent = (event) => {
     const rect = canvasRef.current.getBoundingClientRect();
     return {
-      x: (event.clientX - rect.left - pan.x) / zoom,
-      y: (event.clientY - rect.top - pan.y) / zoom,
+      ...screenToBoardPoint(event.clientX, event.clientY, rect, pan, zoom),
       pressure: event.pointerType === "mouse" ? 0.5 : event.pressure || 0.5,
     };
   };
@@ -1118,7 +565,7 @@ export default function App() {
           opacity: shapeConfig.opacity,
         };
       } else {
-        const configKey = tool === "pen" ? penPreset : toolConfigKey(tool);
+        const configKey = tool === "pen" ? penPreset : getToolConfigKey(tool);
         const config = toolConfigs[configKey] || TOOL_DEFAULTS[configKey] || TOOL_DEFAULTS.pen;
         activeRef.current = {
           id: uid(),
@@ -1212,81 +659,21 @@ export default function App() {
           objects
             .map((o) => {
               const original = ix.originals.find((v) => v.id === o.id);
-              if (!original) return o;
-              if (original.kind === "stroke")
-                return {
-                  ...original,
-                  points: original.points.map((p) => ({
-                    ...p,
-                    x: p.x + dx,
-                    y: p.y + dy,
-                  })),
-                };
-              if (original.kind === "text" || original.kind === "image")
-                return { ...original, x: original.x + dx, y: original.y + dy };
-              return {
-                ...original,
-                x1: original.x1 + dx,
-                x2: original.x2 + dx,
-                y1: original.y1 + dy,
-                y2: original.y2 + dy,
-              };
+              return original ? moveObject(original, dx, dy) : o;
             })
             .filter(Boolean),
         false,
       );
       scheduleRender();
     } else if (ix.kind === "resize") {
-      const bounds = ix.originals.map(objectBounds);
-      const left = Math.min(...bounds.map((b) => b.x)),
-        top = Math.min(...bounds.map((b) => b.y)),
-        right = Math.max(...bounds.map((b) => b.x + b.width)),
-        bottom = Math.max(...bounds.map((b) => b.y + b.height));
-      const scaleX =
-          right === left
-            ? 1
-            : Math.max(0.05, (point.x - left) / (right - left)),
-        scaleY =
-          bottom === top ? 1 : Math.max(0.05, (point.y - top) / (bottom - top));
+      const resizedById = new Map(
+        resizeObjects(ix.originals, point.x, point.y).map((object) => [
+          object.id,
+          object,
+        ]),
+      );
       updatePageObjects(
-        (objects) =>
-          objects.map((o) => {
-            const original = ix.originals.find((v) => v.id === o.id);
-            if (!original) return o;
-            if (original.kind === "stroke")
-              return {
-                ...original,
-                width: original.width * Math.sqrt(scaleX * scaleY),
-                points: original.points.map((p) => ({
-                  ...p,
-                  x: left + (p.x - left) * scaleX,
-                  y: top + (p.y - top) * scaleY,
-                })),
-              };
-            if (original.kind === "text")
-              return {
-                ...original,
-                x: left + (original.x - left) * scaleX,
-                y: top + (original.y - top) * scaleY,
-                fontSize: (original.fontSize || 22) * Math.max(scaleX, scaleY),
-              };
-            if (original.kind === "image")
-              return {
-                ...original,
-                x: left + (original.x - left) * scaleX,
-                y: top + (original.y - top) * scaleY,
-                width: original.width * scaleX,
-                height: original.height * scaleY,
-              };
-            return {
-              ...original,
-              x1: left + (original.x1 - left) * scaleX,
-              x2: left + (original.x2 - left) * scaleX,
-              y1: top + (original.y1 - top) * scaleY,
-              y2: top + (original.y2 - top) * scaleY,
-              width: original.width * Math.sqrt(scaleX * scaleY),
-            };
-          }),
+        (objects) => objects.map((object) => resizedById.get(object.id) || object),
         false,
       );
       scheduleRender();
@@ -1327,64 +714,28 @@ export default function App() {
       const completed = activeRef.current;
       activeRef.current = null;
       updatePageObjects((objects) => [...objects, completed]);
-      setRedoStackSafe();
     } else if (ix?.kind === "selectionRect") {
       const x1 = Math.min(ix.x, ix.x2),
         x2 = Math.max(ix.x, ix.x2),
         y1 = Math.min(ix.y, ix.y2),
         y2 = Math.max(ix.y, ix.y2);
       setSelected(
-        page.objects
-          .filter((o) => {
-            const b = objectBounds(o);
-            return (
-              b.x >= x1 &&
-              b.x + b.width <= x2 &&
-              b.y >= y1 &&
-              b.y + b.height <= y2
-            );
-          })
-          .map((o) => o.id),
+        selectObjectsInRectangle(page.objects, { x1, y1, x2, y2 }),
       );
     } else if (ix?.kind === "lasso") {
-      const pointIn = ix.points;
-      const inside = (p) => {
-        let c = false;
-        for (let i = 0, j = pointIn.length - 1; i < pointIn.length; j = i++) {
-          const a = pointIn[i],
-            b = pointIn[j];
-          if (
-            a.y > p.y != b.y > p.y &&
-            p.x < ((b.x - a.x) * (p.y - a.y)) / (b.y - a.y) + a.x
-          )
-            c = !c;
-        }
-        return c;
-      };
-      setSelected(
-        page.objects
-          .filter((o) => {
-            const b = objectBounds(o);
-            return inside({ x: b.x + b.width / 2, y: b.y + b.height / 2 });
-          })
-          .map((o) => o.id),
-      );
+      setSelected(selectObjectsInLasso(page.objects, ix.points));
     }
     if (
       ["move", "resize", "erase"].includes(ix?.kind) &&
       ix.before !== pagesRef.current
     ) {
-      setPast((p) => [...p.slice(-49), ix.before]);
-      setFuture([]);
+      recordHistory(ix.before);
     }
     interactionRef.current = null;
   };
-  const setRedoStackSafe = () => {}; // redo is cleared by commitPages
 
   const copy = useCallback(() => {
-    clipboardRef.current = page.objects
-      .filter((o) => selected.includes(o.id))
-      .map(cloneObject);
+    clipboardRef.current = copyObjects(page.objects, selected);
     pasteCountRef.current = 0;
   }, [page, selected]);
   const paste = useCallback(() => {
@@ -1392,7 +743,7 @@ export default function App() {
     pasteCountRef.current += 1;
     const dx = 24 * pasteCountRef.current,
       dy = 24 * pasteCountRef.current;
-    const objects = clipboardRef.current.map((o) => cloneForPaste(o, dx, dy));
+    const objects = pasteObjects(clipboardRef.current, dx, dy);
     updatePageObjects((current) => [...current, ...objects]);
     setSelected(objects.map((o) => o.id));
   }, [updatePageObjects]);
@@ -1464,9 +815,9 @@ export default function App() {
         if (key === "delete" || key === "backspace") deleteSelected();
         if (key === "p") selectTool("pen");
         if (key === "e") selectTool("eraser");
-        if (key === "v") setTool("select");
-        if (key === "l") setTool("laser");
-        if (key === "t") setTool("text");
+        if (key === "v") selectTool("select");
+        if (key === "l") selectTool("laser");
+        if (key === "t") selectTool("text");
         if (key === "h") selectPenPreset("highlighter");
       }
     };
@@ -1489,24 +840,24 @@ export default function App() {
     redo,
     deleteSelected,
     selectTool,
+    selectPenPreset,
   ]);
 
   const onWheel = (event) => {
     event.preventDefault();
-    if (event.ctrlKey || event.metaKey || true) {
-      const rect = canvasRef.current.getBoundingClientRect();
-      const sx = event.clientX - rect.left,
-        sy = event.clientY - rect.top;
-      const old = zoom,
-        next = Math.max(
-          0.1,
-          Math.min(5, +(old * (event.deltaY < 0 ? 1.1 : 0.9)).toFixed(3)),
-        );
-      const worldX = (sx - pan.x) / old,
-        worldY = (sy - pan.y) / old;
-      setPan({ x: sx - worldX * next, y: sy - worldY * next });
-      setZoom(next);
-    }
+    const rect = canvasRef.current.getBoundingClientRect();
+    const nextZoom = Math.max(
+      0.1,
+      Math.min(5, +(zoom * (event.deltaY < 0 ? 1.1 : 0.9)).toFixed(3)),
+    );
+    const viewport = zoomAtPoint(
+      zoom,
+      nextZoom,
+      { x: event.clientX - rect.left, y: event.clientY - rect.top },
+      pan,
+    );
+    setPan(viewport.pan);
+    setZoom(viewport.zoom);
   };
   const resetZoom = () => {
     setZoom(1);
@@ -1560,13 +911,7 @@ export default function App() {
   };
   const exportJSON = () => {
     const blob = new Blob(
-      [
-        JSON.stringify(
-          { version: 1, title: documentTitle, pages, theme },
-          null,
-          2,
-        ),
-      ],
+      [serializeDocument({ version: 2, title: documentTitle, pages, theme, zoom })],
       { type: "application/json" },
     );
     const url = URL.createObjectURL(blob),
@@ -1582,12 +927,12 @@ export default function App() {
     const reader = new FileReader();
     reader.onload = () => {
       try {
-        const doc = JSON.parse(reader.result);
-        if (!Array.isArray(doc.pages) || !doc.pages.length)
-          throw new Error("Invalid EduBoard document");
+        const doc = normalizeDocument(JSON.parse(reader.result));
         commitPages(doc.pages);
         setDocumentTitle(doc.title || "Untitled lesson");
         if (doc.theme) setTheme(doc.theme);
+        if (Number.isFinite(doc.zoom))
+          setZoom(Math.max(0.1, Math.min(5, doc.zoom)));
         setPageIndex(0);
         setSelected([]);
       } catch (error) {
@@ -1684,64 +1029,19 @@ export default function App() {
           setContextMenu(null);
       }}
     >
-      <header className="topbar">
-        <div className="brand">
-          <div className="brand-mark">
-            <GraduationCap size={21} />
-          </div>
-          <div>
-            <strong>EduBoard</strong>
-            <span>SMART TEACHING BOARD</span>
-          </div>
-        </div>
-        <div className="top-actions">
-          <span className={`save-status ${saved ? "is-saved" : ""}`}>
-            <i /> {saved ? "Saved locally" : "Saving…"}
-          </span>
-          <button
-            className="icon-button"
-            title="Undo (Ctrl+Z)"
-            onClick={undo}
-            disabled={!past.length}
-          >
-            <Undo2 />
-          </button>
-          <button
-            className="icon-button"
-            title="Redo (Ctrl+Y)"
-            onClick={redo}
-            disabled={!future.length}
-          >
-            <Redo2 />
-          </button>
-          <button
-            className="icon-button"
-            title="Copy (Ctrl+C)"
-            onClick={copy}
-            disabled={!selected.length}
-          >
-            <Copy />
-          </button>
-          <span className="toolbar-divider" />
-          <button
-            className="icon-button"
-            title="Toggle theme"
-            onClick={() => setTheme(theme === "dark" ? "light" : "dark")}
-          >
-            {theme === "dark" ? <Sun /> : <Moon />}
-          </button>
-          <button
-            className="icon-button"
-            title="Fullscreen"
-            onClick={toggleFullscreen}
-          >
-            <Maximize />
-          </button>
-          <button className="export-button" onClick={exportPNG}>
-            <Download size={16} /> Export PNG
-          </button>
-        </div>
-      </header>
+      <TopToolbar
+        saved={saved}
+        undo={undo}
+        redo={redo}
+        copy={copy}
+        canUndo={past.length > 0}
+        canRedo={future.length > 0}
+        canCopy={selected.length > 0}
+        theme={theme}
+        setTheme={setTheme}
+        toggleFullscreen={toggleFullscreen}
+        exportPNG={exportPNG}
+      />
       <section className="workspace">
         <aside className="tool-rail">
           <div className="tool-group">
@@ -1872,44 +1172,15 @@ export default function App() {
               </div>
             </div>
           </div>
-          <div className="page-controls">
-            <button
-              onClick={() => setPageIndex((i) => Math.max(0, i - 1))}
-              disabled={pageIndex === 0}
-              title="Previous page"
-            >
-              <ChevronLeft />
-            </button>
-            <button
-              onClick={renamePage}
-              className="page-name"
-              title="Rename page"
-            >
-              {pageIndex + 1} / {pages.length} · {page.title}
-            </button>
-            <button
-              onClick={() =>
-                setPageIndex((i) => Math.min(pages.length - 1, i + 1))
-              }
-              disabled={pageIndex === pages.length - 1}
-              title="Next page"
-            >
-              <ChevronRight />
-            </button>
-            <button onClick={addPage} title="Add page">
-              <Plus />
-            </button>
-            <button onClick={duplicatePage} title="Duplicate page">
-              <Copy />
-            </button>
-            <button
-              onClick={deletePage}
-              title="Delete page"
-              disabled={pages.length === 1}
-            >
-              <Trash2 />
-            </button>
-          </div>
+          <PageNavigation
+            pageIndex={pageIndex}
+            pages={pages}
+            renamePage={renamePage}
+            setPageIndex={setPageIndex}
+            addPage={addPage}
+            duplicatePage={duplicatePage}
+            deletePage={deletePage}
+          />
           <div className="tip">
             <span>TIP</span> Use the wheel to zoom, middle mouse or Space-drag
             to pan.
@@ -2111,7 +1382,7 @@ export default function App() {
                           0,
                           Math.min(255, Number(e.target.value) || 0),
                         );
-                        const hex = `#${rgb.map((v) => v.toString(16).padStart(2, "0")).join("")}`;
+                        const hex = hexFromRgb(...rgb);
                         updateAppearance({ color: hex });
                         setBackgroundHex(hex);
                       }}
