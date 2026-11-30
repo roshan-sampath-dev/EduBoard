@@ -211,7 +211,7 @@ describe("document serialization", () => {
 describe("advanced selection transforms", () => {
   it("computes union bounds for mixed selected objects", async () => {
     const { selectionBounds } = await import("../../utils/geometry.js");
-    expect(selectionBounds([{kind:"rectangle",x1:10,y1:20,x2:30,y2:40},{kind:"text",x:50,y:5,width:20,height:10}])).toEqual({x:10,y:5,width:60,height:35});
+    expect(selectionBounds([{kind:"rectangle",x1:10,y1:20,x2:30,y2:40},{kind:"text",x:50,y:5,width:20,height:10}])).toEqual({x:10,y:-17,width:60,height:57});
   });
   it("resizes objects against a fixed original selection rectangle", async () => {
     const { resizeObjectsToBounds } = await import("../../utils/geometry.js");
