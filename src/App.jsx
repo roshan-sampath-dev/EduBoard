@@ -12,6 +12,9 @@ import {
   moveObject,
   objectBounds,
   resizeObjects,
+  selectionBounds,
+  resizeObjectsToBounds,
+  rotateObject,
 } from "./utils/geometry.js";
 import {
   selectObjectsInLasso,
@@ -315,35 +318,19 @@ export default function App() {
       ctx.restore();
     }
     if (selected.length) {
-      ctx.save();
-      ctx.strokeStyle = "#f97316";
-      ctx.fillStyle = "#fff";
-      ctx.lineWidth = 1 / zoom;
-      ctx.setLineDash([5 / zoom, 4 / zoom]);
-      selected.forEach((id) => {
-        const o = page?.objects.find((x) => x.id === id);
-        if (!o) return;
-        const b = objectBounds(o);
-        ctx.strokeRect(b.x, b.y, b.width, b.height);
-        ctx.setLineDash([]);
-        for (const [x, y] of [
-          [b.x, b.y],
-          [b.x + b.width / 2, b.y],
-          [b.x + b.width, b.y],
-          [b.x + b.width, b.y + b.height / 2],
-          [b.x + b.width, b.y + b.height],
-          [b.x + b.width / 2, b.y + b.height],
-          [b.x, b.y + b.height],
-          [b.x, b.y + b.height / 2],
-        ]) {
-          ctx.beginPath();
-          ctx.rect(x - 4 / zoom, y - 4 / zoom, 8 / zoom, 8 / zoom);
-          ctx.fill();
-          ctx.stroke();
-        }
-        ctx.setLineDash([5 / zoom, 4 / zoom]);
-      });
-      ctx.restore();
+      const selectedObjects = page?.objects.filter((object) => selected.includes(object.id)) || [];
+      const bounds = selectionBounds(selectedObjects);
+      if (bounds) {
+        const { x, y, width: w, height: h } = bounds;
+        const handles = [[x,y],[x+w/2,y],[x+w,y],[x+w,y+h/2],[x+w,y+h],[x+w/2,y+h],[x,y+h],[x,y+h/2]];
+        ctx.save(); ctx.strokeStyle = "#f97316"; ctx.fillStyle = "#fff"; ctx.lineWidth = 1 / zoom;
+        ctx.setLineDash([5 / zoom, 4 / zoom]); ctx.strokeRect(x,y,w,h); ctx.setLineDash([]);
+        handles.forEach(([hx,hy]) => { ctx.beginPath(); ctx.rect(hx-4/zoom,hy-4/zoom,8/zoom,8/zoom); ctx.fill(); ctx.stroke(); });
+        const rh = { x:x+w/2, y:y-24/zoom };
+        ctx.beginPath(); ctx.moveTo(x+w/2,y); ctx.lineTo(rh.x,rh.y); ctx.stroke();
+        ctx.beginPath(); ctx.arc(rh.x,rh.y,6/zoom,0,Math.PI*2); ctx.fill(); ctx.stroke();
+        ctx.restore();
+      }
     }
     if (interactionRef.current?.kind === "selectionRect") {
       const r = interactionRef.current;
@@ -455,36 +442,25 @@ export default function App() {
     }
     if (tool === "select") {
       if (selected.length) {
-        const selectedObjects = page.objects.filter((o) =>
-          selected.includes(o.id),
-        );
-        if (selectedObjects.length) {
-          const bounds = selectedObjects
-            .map(objectBounds)
-            .reduce(
-              (acc, b) => ({
-                x: Math.min(acc.x, b.x),
-                y: Math.min(acc.y, b.y),
-                right: Math.max(acc.right ?? acc.x + b.width, b.x + b.width),
-                bottom: Math.max(
-                  acc.bottom ?? acc.y + b.height,
-                  b.y + b.height,
-                ),
-              }),
-              { x: Infinity, y: Infinity, right: -Infinity, bottom: -Infinity },
-            );
-          const handle = { x: bounds.right, y: bounds.bottom };
-          if (Math.hypot(point.x - handle.x, point.y - handle.y) <= 10 / zoom) {
-            canvasRef.current.setPointerCapture(event.pointerId);
-            interactionRef.current = {
-              kind: "resize",
-              start: point,
-              handle,
-              ids: selectedObjects.map((o) => o.id),
-              originals: selectedObjects.map(cloneObject),
-              before: pagesRef.current,
-            };
-            scheduleRender();
+        const selectedObjects = page.objects.filter((o) => selected.includes(o.id));
+        const bounds = selectionBounds(selectedObjects);
+        if (bounds) {
+          const { x, y, width: w, height: h } = bounds;
+          const handles = [
+            {name:"nw",x,y},{name:"n",x:x+w/2,y},{name:"ne",x:x+w,y},
+            {name:"e",x:x+w,y:y+h/2},{name:"se",x:x+w,y:y+h},
+            {name:"s",x:x+w/2,y:y+h},{name:"sw",x,y:y+h},{name:"w",x,y:y+h/2},
+          ];
+          const originals = selectedObjects.map(cloneObject);
+          const center = {x:x+w/2,y:y+h/2};
+          const rotatePoint = {x:center.x,y:y-24/zoom};
+          if (Math.hypot(point.x-rotatePoint.x,point.y-rotatePoint.y)<=11/zoom) {
+            interactionRef.current = {kind:"rotate",center,startAngle:Math.atan2(point.y-center.y,point.x-center.x),originals,before:pagesRef.current};
+            return;
+          }
+          const handle = handles.find((item)=>Math.hypot(point.x-item.x,point.y-item.y)<=10/zoom);
+          if (handle) {
+            interactionRef.current = {kind:"resizeHandle",handle:handle.name,startBounds:bounds,originals,before:pagesRef.current};
             return;
           }
         }
@@ -665,17 +641,24 @@ export default function App() {
         false,
       );
       scheduleRender();
-    } else if (ix.kind === "resize") {
-      const resizedById = new Map(
-        resizeObjects(ix.originals, point.x, point.y).map((object) => [
-          object.id,
-          object,
-        ]),
-      );
-      updatePageObjects(
-        (objects) => objects.map((object) => resizedById.get(object.id) || object),
-        false,
-      );
+    } else if (ix.kind === "resize" || ix.kind === "resizeHandle") {
+      let nextBounds;
+      if (ix.kind === "resize") nextBounds={...ix.startBounds,width:point.x-ix.startBounds.x,height:point.y-ix.startBounds.y};
+      else {
+        const b=ix.startBounds; let left=b.x,right=b.x+b.width,top=b.y,bottom=b.y+b.height;
+        if(ix.handle.includes("w")) left=Math.min(point.x,right-8);
+        if(ix.handle.includes("e")) right=Math.max(point.x,left+8);
+        if(ix.handle.includes("n")) top=Math.min(point.y,bottom-8);
+        if(ix.handle.includes("s")) bottom=Math.max(point.y,top+8);
+        nextBounds={x:left,y:top,width:right-left,height:bottom-top};
+      }
+      const resizedById=new Map(resizeObjectsToBounds(ix.originals,ix.startBounds,nextBounds).map((object)=>[object.id,object]));
+      updatePageObjects((objects)=>objects.map((object)=>resizedById.get(object.id)||object),false);
+      scheduleRender();
+    } else if (ix.kind === "rotate") {
+      const angle=Math.atan2(point.y-ix.center.y,point.x-ix.center.x)-ix.startAngle;
+      const rotatedById=new Map(ix.originals.map((object)=>[object.id,rotateObject(object,angle,ix.center)]));
+      updatePageObjects((objects)=>objects.map((object)=>rotatedById.get(object.id)||object),false);
       scheduleRender();
     } else if (ix.kind === "selectionRect") {
       ix.x2 = point.x;
@@ -726,7 +709,7 @@ export default function App() {
       setSelected(selectObjectsInLasso(page.objects, ix.points));
     }
     if (
-      ["move", "resize", "erase"].includes(ix?.kind) &&
+      ["move", "resize", "resizeHandle", "rotate", "erase"].includes(ix?.kind) &&
       ix.before !== pagesRef.current
     ) {
       recordHistory(ix.before);
