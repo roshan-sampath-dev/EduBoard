@@ -185,3 +185,42 @@ export function resizeObjects(objects, targetX, targetY) {
     };
   });
 }
+
+
+/** Return the union bounds for a collection of canvas objects. */
+export function selectionBounds(objects) {
+  if (!objects?.length) return null;
+  const bounds = objects.map(objectBounds);
+  const left = Math.min(...bounds.map((item) => item.x));
+  const top = Math.min(...bounds.map((item) => item.y));
+  const right = Math.max(...bounds.map((item) => item.x + item.width));
+  const bottom = Math.max(...bounds.map((item) => item.y + item.height));
+  return { x: left, y: top, width: right - left, height: bottom - top };
+}
+export function resizeObjectsToBounds(objects, originalBounds, nextBounds) {
+  if (!objects?.length || !originalBounds) return [];
+  const sx = originalBounds.width > 0 ? nextBounds.width / originalBounds.width : 1;
+  const sy = originalBounds.height > 0 ? nextBounds.height / originalBounds.height : 1;
+  const mapX = (x) => nextBounds.x + (x - originalBounds.x) * sx;
+  const mapY = (y) => nextBounds.y + (y - originalBounds.y) * sy;
+  return objects.map((object) => {
+    if (object.kind === "stroke") return { ...object, width: object.width * Math.sqrt(Math.abs(sx * sy)), points: object.points.map((point) => ({ ...point, x: mapX(point.x), y: mapY(point.y) })) };
+    if (object.kind === "text") return { ...object, x: mapX(object.x), y: mapY(object.y), width: object.width ? object.width * Math.abs(sx) : object.width, height: object.height ? object.height * Math.abs(sy) : object.height, fontSize: (object.fontSize || 22) * Math.sqrt(Math.abs(sx * sy)) };
+    if (object.kind === "image") return { ...object, x: mapX(object.x), y: mapY(object.y), width: object.width * Math.abs(sx), height: object.height * Math.abs(sy) };
+    return { ...object, x1: mapX(object.x1), x2: mapX(object.x2), y1: mapY(object.y1), y2: mapY(object.y2), width: object.width * Math.sqrt(Math.abs(sx * sy)) };
+  });
+}
+export function rotateObject(object, angle, pivot) {
+  const rotatePoint = (point) => {
+    const dx = point.x - pivot.x, dy = point.y - pivot.y;
+    const cos = Math.cos(angle), sin = Math.sin(angle);
+    return { ...point, x: pivot.x + dx * cos - dy * sin, y: pivot.y + dx * sin + dy * cos };
+  };
+  if (object.kind === "stroke") return { ...object, points: object.points.map(rotatePoint) };
+  if (object.kind === "text" || object.kind === "image") {
+    const center = rotatePoint({ x: object.x + (object.width || 0) / 2, y: object.y + (object.height || 0) / 2 });
+    return { ...object, x: center.x - (object.width || 0) / 2, y: center.y - (object.height || 0) / 2, rotation: (object.rotation || 0) + angle };
+  }
+  const first = rotatePoint({ x: object.x1, y: object.y1 }), second = rotatePoint({ x: object.x2, y: object.y2 });
+  return { ...object, x1: first.x, y1: first.y, x2: second.x, y2: second.y };
+}

@@ -206,3 +206,23 @@ describe("document serialization", () => {
     expect(() => serializeDocument({ pages: [{ objects: null }] })).toThrow(/page 1 is invalid/);
   });
 });
+
+
+describe("advanced selection transforms", () => {
+  it("computes union bounds for mixed selected objects", async () => {
+    const { selectionBounds } = await import("../../utils/geometry.js");
+    expect(selectionBounds([{kind:"rectangle",x1:10,y1:20,x2:30,y2:40},{kind:"text",x:50,y:5,width:20,height:10}])).toEqual({x:10,y:-17,width:60,height:57});
+  });
+  it("resizes objects against a fixed original selection rectangle", async () => {
+    const { resizeObjectsToBounds } = await import("../../utils/geometry.js");
+    const result=resizeObjectsToBounds([{id:"r",kind:"rectangle",x1:10,y1:10,x2:30,y2:30,width:2},{id:"s",kind:"stroke",width:2,points:[{x:10,y:10},{x:30,y:30}]}],{x:10,y:10,width:20,height:20},{x:0,y:0,width:40,height:40});
+    expect(result[0]).toMatchObject({x1:0,y1:0,x2:40,y2:40});
+    expect(result[1].points).toEqual([{x:0,y:0},{x:40,y:40}]);
+  });
+  it("rotates editable shape endpoints around a pivot", async () => {
+    const { rotateObject } = await import("../../utils/geometry.js");
+    const result=rotateObject({kind:"line",x1:10,y1:0,x2:20,y2:0},Math.PI/2,{x:0,y:0});
+    expect(result.x1).toBeCloseTo(0); expect(result.y1).toBeCloseTo(10);
+    expect(result.x2).toBeCloseTo(0); expect(result.y2).toBeCloseTo(20);
+  });
+});

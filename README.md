@@ -72,3 +72,11 @@ Run the unit tests with:
 ```bash
 npm test
 ```
+
+
+## Phase 3 – Advanced selection
+
+- Unified multi-object selection bounding box
+- Eight resize handles for edge and corner resizing
+- Rotation handle for rotating selected objects around their shared center
+- Geometry helpers and regression tests for selection transforms
